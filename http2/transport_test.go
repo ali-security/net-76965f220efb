@@ -4308,5 +4308,31 @@ func testTransportBodyReadError(t *testing.T, body []byte) {
 	ct.run()
 }
 
+// TestTransportRejectsInvalidSettings verifies that the Transport rejects a
+// SETTINGS frame carrying an invalid value (here SETTINGS_MAX_FRAME_SIZE=0)
+// with a connection error, rather than applying it. Previously such a frame
+// could leave the connection in a state that hangs indefinitely
+// (https://go.dev/issue/78476).
+func TestTransportRejectsInvalidSettings(t *testing.T) {
+	var buf bytes.Buffer
+	fr := NewFramer(&buf, &buf)
+	if err := fr.WriteSettings(Setting{ID: SettingMaxFrameSize, Val: 0}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := fr.ReadFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sf, ok := f.(*SettingsFrame)
+	if !ok {
+		t.Fatalf("read %T, want *SettingsFrame", f)
+	}
+
+	rl := &clientConnReadLoop{cc: &ClientConn{}}
+	if err := rl.processSettings(sf); err == nil {
+		t.Fatal("processSettings accepted SETTINGS_MAX_FRAME_SIZE=0; want a connection error")
+	}
+}
+
 func TestTransportBodyReadError_Immediately(t *testing.T) { testTransportBodyReadError(t, nil) }
 func TestTransportBodyReadError_Some(t *testing.T)        { testTransportBodyReadError(t, []byte("123")) }
