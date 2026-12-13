@@ -187,6 +187,26 @@ var tokenTests = []tokenTest{
 		`<p></p id`,
 		`<p>`,
 	},
+	{
+		"slash at end of unquoted attribute value",
+		`<p a=\>`,
+		`<p a="\">`,
+	},
+	{
+		"self-closing tag with attribute",
+		`<p a=/>`,
+		`<p a="/">`,
+	},
+	{
+		"self-closing tag with valueless attribute",
+		`<p a/>`,
+		`<p a=""/>`,
+	},
+	{
+		"slash at end of unquoted value of an attribute with an empty key",
+		`<p ==/>`,
+		`<p>`,
+	},
 	// Raw text and RCDATA.
 	{
 		"basic raw text",
@@ -608,6 +628,71 @@ func TestConvertNewlines(t *testing.T) {
 		if got := string(convertNewlines([]byte(in))); got != want {
 			t.Errorf("input %q: got %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestSelfClosingTagValueConfusion(t *testing.T) {
+	z := NewTokenizer(strings.NewReader(`<p a=/>`))
+	tok := z.Next()
+	if tok != StartTagToken {
+		t.Fatalf("unexpected token type: got %s, want %s", tok, StartTagToken)
+	}
+}
+
+func TestSelfClosingTagLastParsedAttr(t *testing.T) {
+	// The self-closing check must use the last attribute value the tokenizer
+	// parsed, whether or not that attribute is kept: an unquoted value ending
+	// in a solidus never makes the tag self-closing (see CVE-2025-22872).
+	for _, s := range []string{
+		`<p a=x a=/>`,
+		`<p a=x A=/>`,
+		`<p ==/>`,
+		`<p a=x =y=/>`,
+		`<p a= />`,
+	} {
+		z := NewTokenizer(strings.NewReader(s))
+		if tt := z.Next(); tt != StartTagToken {
+			t.Errorf("%s: expected StartTagToken, got %s", s, tt)
+		}
+	}
+	// A solidus that is not part of an attribute value is still self-closing.
+	for _, s := range []string{
+		`<p a/>`,
+		`<p a=x/ />`,
+		`<p a=x b/>`,
+		`<p a="/"/>`,
+		`<p a=""/>`,
+		`<p a=/ b/>`,
+	} {
+		z := NewTokenizer(strings.NewReader(s))
+		if tt := z.Next(); tt != SelfClosingTagToken {
+			t.Errorf("%s: expected SelfClosingTagToken, got %s", s, tt)
+		}
+	}
+}
+
+func TestSelfClosingTagAfterBufferShift(t *testing.T) {
+	// The input is split so that the tokenizer's buffer is compacted after the
+	// last attribute value has been read but before the trailing "/>". The
+	// self-closing check must still compare against the shifted offsets.
+	for _, tc := range [][2]string{
+		{`xy<p a="y"`, `/>`},
+		{`xy<p a=x a="y"`, `/>`},
+	} {
+		z := NewTokenizer(io.MultiReader(strings.NewReader(tc[0]), strings.NewReader(tc[1])))
+		if tt := z.Next(); tt != TextToken {
+			t.Fatalf("%s%s: expected TextToken, got %s", tc[0], tc[1], tt)
+		}
+		if tt := z.Next(); tt != SelfClosingTagToken {
+			t.Errorf("%s%s: expected SelfClosingTagToken, got %s", tc[0], tc[1], tt)
+		}
+	}
+	z := NewTokenizer(io.MultiReader(strings.NewReader(`xy<p a=y`), strings.NewReader(`/>`)))
+	if tt := z.Next(); tt != TextToken {
+		t.Fatalf("expected TextToken, got %s", tt)
+	}
+	if tt := z.Next(); tt != StartTagToken {
+		t.Errorf("expected StartTagToken, got %s", tt)
 	}
 }
 
