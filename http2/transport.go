@@ -2083,7 +2083,12 @@ func (b transportResponseBody) Close() error {
 	cc := cs.cc
 
 	serverSentStreamEnd := cs.bufPipe.Err() == io.EOF
-	unread := cs.bufPipe.Len()
+	unread := 0
+	if cs.bufPipe.Err() != errClosedResponseBody {
+		// Once the body is closed, Len reports the bytes the
+		// first Close already returned; don't return them twice.
+		unread = cs.bufPipe.Len()
+	}
 
 	if unread > 0 || !serverSentStreamEnd {
 		cc.mu.Lock()
@@ -2190,8 +2195,21 @@ func (rl *clientConnReadLoop) processData(f *DataFrame) error {
 
 		if len(data) > 0 && !didReset {
 			if _, err := cs.bufPipe.Write(data); err != nil {
-				rl.endStreamError(cs, err)
-				return err
+				if cs.bufPipe.Err() != errClosedResponseBody {
+					rl.endStreamError(cs, err)
+					return err
+				}
+				// The response body was closed concurrently with this
+				// DATA frame. Discard the data, but return its
+				// connection-level flow control.
+				cc.mu.Lock()
+				cc.inflow.add(int32(len(data)))
+				cc.mu.Unlock()
+
+				cc.wmu.Lock()
+				cc.fr.WriteWindowUpdate(0, uint32(len(data)))
+				cc.bw.Flush()
+				cc.wmu.Unlock()
 			}
 		}
 	}
